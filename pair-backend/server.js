@@ -179,12 +179,27 @@ async function startPairingSocket(s) {
   });
   s.sock = sock;
 
+  // Baileys rule: only ask for a pairing code AFTER the first QR update.
+  // Asking mid-handshake gets a code issued and then WhatsApp closes the
+  // half-established session with 401 (seen 2026-12-07: code issued, 401
+  // four seconds later). Resolves on the first QR, or on close so a dead
+  // socket never hangs the request.
+  let firstQrDone = false;
+  let resolveFirstQr;
+  s.firstQr = new Promise((resolve) => { resolveFirstQr = resolve; });
+  s._resolveFirstQr = () => {
+    if (firstQrDone) return;
+    firstQrDone = true;
+    resolveFirstQr();
+  };
+
   sock.ev.on("creds.update", () => saveCreds().catch(() => {}));
 
   sock.ev.on("connection.update", async (update) => {
     try {
       if (update.qr && s.status === "waiting") {
         s.qrDataUrl = await QRCode.toDataURL(update.qr).catch(() => null);
+        s._resolveFirstQr?.();
       }
       if (update.connection === "open") {
         // Linked. Pack the session, then close the socket — the visitor's
@@ -200,6 +215,7 @@ async function startPairingSocket(s) {
         } catch {}
       }
       if (update.connection === "close") {
+        s._resolveFirstQr?.();
         const statusCode = update.lastDisconnect?.error?.output?.statusCode;
         if (s.status === "waiting") {
           // 401 = logged out / code expired. Anything else here is a drop.
@@ -261,9 +277,16 @@ app.post("/api/pair/request", async (req, res) => {
   try {
     s.authDir = await fs.mkdtemp(path.join(os.tmpdir(), "alphabolt-pair-"));
     await startPairingSocket(s);
+    // Wait for the handshake to finish (first QR) before asking WhatsApp
+    // for a code. Asking earlier gets a code issued and then a 401 close.
+    // 20s cap so a stuck socket never hangs the request; the retry loop
+    // below still covers a refused first attempt.
+    await Promise.race([
+      s.firstQr,
+      new Promise((r) => setTimeout(r, 20000)),
+    ]);
     // The socket is brand new and unregistered, so this asks WhatsApp for
-    // an 8-character code for this number. Retry briefly: a fresh socket
-    // can refuse the very first attempt while it is still connecting.
+    // an 8-character code for this number.
     let code = null;
     let lastErr = null;
     for (let attempt = 0; attempt < 3; attempt++) {
