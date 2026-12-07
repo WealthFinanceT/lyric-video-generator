@@ -1,0 +1,322 @@
+#!/usr/bin/env node
+/**
+ * Alphabolt Pair — pairing backend for alphalogs.site/pair
+ *
+ * What this is, in plain words:
+ *   A visitor enters their WhatsApp number on the page. This service starts
+ *   a throwaway WhatsApp connection (a Baileys socket) just for them,
+ *   asks WhatsApp for a pairing code, and shows it on the page. When the
+ *   visitor types that code into WhatsApp, the connection links, and this
+ *   service packs the login (creds + keys) into one session string
+ *   ("ALPHABOLT~...") that the visitor pastes into their own bot deploy.
+ *
+ * What this is NOT:
+ *   - It is not Alphabolt's own bot. Alphabolt's bot pairs on its own
+ *     dashboard on his own machine. This service only pairs numbers for
+ *     people deploying their own copy of the open-source bot.
+ *   - It never keeps a session. The login lives in a temp folder that is
+ *     deleted the moment the session string is downloaded once, or after
+ *     10 minutes, whichever comes first.
+ *   - It never logs phone numbers, pairing codes or session strings.
+ *
+ * Endpoints:
+ *   GET  /health                      -> {"ok": true}
+ *   POST /api/pair/request { phone }  -> { id, code, token, expiresInSec }
+ *   GET  /api/pair/status/:id        -> { status, code?, qr?, expiresInSec }
+ *   GET  /api/pair/session/:id?token=... -> { sessionId } (once only, then gone)
+ *
+ * Env:
+ *   PORT            (default 3000; Railway sets it)
+ *   CORS_ORIGINS    comma list, default "https://alphalogs.site,http://localhost:3000"
+ *   MAX_SESSIONS    max simultaneous pairing attempts (default 5)
+ *   SESSION_TTL_MIN pairing window in minutes (default 10)
+ *   RATE_PER_HOUR   pairing requests per IP per hour (default 5)
+ */
+
+import express from "express";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import makeWASocket, {
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+} from "baileys";
+import { HttpsProxyAgent } from "https-proxy-agent";
+import QRCode from "qrcode";
+import P from "pino";
+import { buildSessionId } from "./lib/sessionBundle.js";
+
+const logger = P({ level: process.env.LOG_LEVEL || "info" });
+const log = (msg, extra = {}) => logger.info({ ...extra }, msg);
+
+const PORT = Number(process.env.PORT || 3000);
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 5);
+const SESSION_TTL_MS = Number(process.env.SESSION_TTL_MIN || 10) * 60 * 1000;
+const RATE_PER_HOUR = Number(process.env.RATE_PER_HOUR || 5);
+const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
+  "https://alphalogs.site,http://localhost:3000")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+// WhatsApp has rejected stale builds before (405). Never go below this.
+const FALLBACK_WA_VERSION = [2, 3000, 1056491763];
+
+// ── In-memory state. Nothing here is persisted to disk except the temp
+//    auth folder for a live pairing attempt, which is deleted on finish. ──
+const sessions = new Map(); // id -> session record
+const rateLimits = new Map(); // ip -> [timestamps]
+
+const app = express();
+app.use(express.json({ limit: "10kb" }));
+
+// CORS: only the pair page (and localhost for testing) may call this API.
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && CORS_ORIGINS.includes(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+  }
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
+
+app.get("/health", (_req, res) => res.json({ ok: true }));
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+const newId = () => randomBytes(12).toString("hex");
+const newToken = () => randomBytes(24).toString("hex");
+
+function rateLimited(ip) {
+  const now = Date.now();
+  const hits = (rateLimits.get(ip) || []).filter((t) => now - t < 60 * 60 * 1000);
+  if (hits.length >= RATE_PER_HOUR) return true;
+  hits.push(now);
+  rateLimits.set(ip, hits);
+  return false;
+}
+
+function activeCount() {
+  let n = 0;
+  for (const s of sessions.values()) if (s.status === "waiting") n++;
+  return n;
+}
+
+async function destroySession(s, reason) {
+  if (s.destroyed) return;
+  s.destroyed = true;
+  try {
+    s.sock?.ev?.removeAllListeners();
+  } catch {}
+  try {
+    if (s.sock?.end) await s.sock.end();
+    else s.sock?.ws?.close();
+  } catch {}
+  if (s.authDir) {
+    await fs.rm(s.authDir, { recursive: true, force: true }).catch(() => {});
+  }
+  sessions.delete(s.id);
+  log(`session ${s.id} destroyed (${reason})`);
+}
+
+async function startPairingSocket(s) {
+  const { state, saveCreds } = await useMultiFileAuthState(s.authDir);
+
+  const fetched = await Promise.race([
+    fetchLatestBaileysVersion().catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
+  ]);
+  const version =
+    !fetched?.version || fetched.version[2] < FALLBACK_WA_VERSION[2]
+      ? FALLBACK_WA_VERSION
+      : fetched.version;
+
+  // Route through the egress proxy when one is configured (VM / sandbox).
+  // On Railway there is no proxy env, so this is skipped and it connects direct.
+  const proxyUrl = process.env.https_proxy || process.env.HTTPS_PROXY;
+  const proxyAgent = proxyUrl ? new HttpsProxyAgent(proxyUrl) : undefined;
+
+  const sock = makeWASocket({
+    version,
+    ...(proxyAgent ? { agent: proxyAgent, fetchAgent: proxyAgent } : {}),
+    logger: P({ level: "silent" }),
+    auth: state,
+    printQRInTerminal: false,
+    browser: ["Alphabolt Pair", "Chrome", "1.0"],
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    shouldSyncHistoryMessage: () => false,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 90000,
+  });
+  s.sock = sock;
+
+  sock.ev.on("creds.update", () => saveCreds().catch(() => {}));
+
+  sock.ev.on("connection.update", async (update) => {
+    try {
+      if (update.qr && s.status === "waiting") {
+        s.qrDataUrl = await QRCode.toDataURL(update.qr).catch(() => null);
+      }
+      if (update.connection === "open") {
+        // Linked. Pack the session, then close the socket — the visitor's
+        // own bot will use this session from now on.
+        s.sessionId = await buildSessionId(s.authDir);
+        s.status = "linked";
+        s.code = null;
+        s.qrDataUrl = null;
+        log(`session ${s.id} linked`);
+        try {
+          if (sock.end) await sock.end();
+          else sock.ws?.close();
+        } catch {}
+      }
+      if (update.connection === "close") {
+        const statusCode = update.lastDisconnect?.error?.output?.statusCode;
+        if (s.status === "waiting") {
+          // 401 = logged out / code expired. Anything else here is a drop.
+          // Keep the record for a minute so the page can show the reason,
+          // then wipe it.
+          s.status = "error";
+          s.error =
+            statusCode === 401
+              ? "WhatsApp refused this pairing. Request a fresh code."
+              : "Connection to WhatsApp dropped. Request a fresh code.";
+          log(`session ${s.id} closed before linking (status ${statusCode})`);
+          setTimeout(() => destroySession(s, "closed before linking"), 60 * 1000);
+        }
+      }
+    } catch (err) {
+      log(`session ${s.id} update error: ${err.message}`);
+    }
+  });
+}
+
+// ── Routes ─────────────────────────────────────────────────────────────────
+
+app.post("/api/pair/request", async (req, res) => {
+  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  if (rateLimited(ip)) {
+    return res
+      .status(429)
+      .json({ error: "Too many pairing requests. Try again in an hour." });
+  }
+  if (activeCount() >= MAX_SESSIONS) {
+    return res
+      .status(429)
+      .json({ error: "Pairing is busy right now. Try again in a few minutes." });
+  }
+
+  const clean = String(req.body?.phone || "").replace(/\D/g, "");
+  if (clean.length < 7 || clean.length > 15) {
+    return res.status(400).json({
+      error: "Enter a valid WhatsApp number with country code, digits only.",
+    });
+  }
+
+  const s = {
+    id: newId(),
+    token: newToken(),
+    status: "waiting",
+    code: null,
+    qrDataUrl: null,
+    sessionId: null,
+    downloaded: false,
+    error: null,
+    sock: null,
+    authDir: null,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + SESSION_TTL_MS,
+    destroyed: false,
+  };
+
+  try {
+    s.authDir = await fs.mkdtemp(path.join(os.tmpdir(), "alphabolt-pair-"));
+    await startPairingSocket(s);
+    // The socket is brand new and unregistered, so this asks WhatsApp for
+    // an 8-character code for this number. Retry briefly: a fresh socket
+    // can refuse the very first attempt while it is still connecting.
+    let code = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        code = await s.sock.requestPairingCode(clean);
+        break;
+      } catch (err) {
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+    if (!code) throw lastErr || new Error("could not request pairing code");
+    s.code = code;
+    sessions.set(s.id, s);
+    log(`session ${s.id} code issued`);
+    return res.json({
+      id: s.id,
+      code,
+      token: s.token,
+      expiresInSec: Math.round(SESSION_TTL_MS / 1000),
+    });
+  } catch (err) {
+    await destroySession(s, "request failed");
+    log(`pair request failed: ${err?.message || err}`);
+    return res.status(500).json({
+      error: "Could not reach WhatsApp to make a code. Try again in a moment.",
+    });
+  }
+});
+
+app.get("/api/pair/status/:id", (req, res) => {
+  const s = sessions.get(req.params.id);
+  if (!s) return res.status(404).json({ error: "Unknown or expired pairing." });
+  const out = {
+    status: s.status,
+    expiresInSec: Math.max(0, Math.round((s.expiresAt - Date.now()) / 1000)),
+  };
+  if (s.status === "waiting") {
+    out.code = s.code;
+    if (s.qrDataUrl) out.qr = s.qrDataUrl;
+  }
+  if (s.status === "error") out.error = s.error;
+  return res.json(out);
+});
+
+app.get("/api/pair/session/:id", async (req, res) => {
+  const s = sessions.get(req.params.id);
+  if (!s) return res.status(404).json({ error: "Unknown or expired pairing." });
+  if (req.query.token !== s.token) {
+    return res.status(403).json({ error: "Wrong token." });
+  }
+  if (s.status !== "linked" || !s.sessionId) {
+    return res.status(409).json({ error: "Not linked yet." });
+  }
+  if (s.downloaded) {
+    return res.status(410).json({ error: "Session already downloaded once." });
+  }
+  // One-time download. Hand it over, then wipe everything server-side.
+  const sessionId = s.sessionId;
+  s.downloaded = true;
+  await destroySession(s, "session downloaded");
+  return res.json({ sessionId });
+});
+
+// ── Expiry sweep: nothing lingers past its window. ──────────────────────────
+setInterval(() => {
+  const now = Date.now();
+  for (const s of [...sessions.values()]) {
+    if (now > s.expiresAt) destroySession(s, "expired").catch(() => {});
+  }
+  // Trim rate-limit memory.
+  for (const [ip, hits] of rateLimits) {
+    const fresh = hits.filter((t) => now - t < 60 * 60 * 1000);
+    if (fresh.length) rateLimits.set(ip, fresh);
+    else rateLimits.delete(ip);
+  }
+}, 60 * 1000);
+
+app.listen(PORT, "0.0.0.0", () => {
+  log(`Alphabolt Pair backend listening on :${PORT}`);
+});

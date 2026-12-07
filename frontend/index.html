@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lyric Video Generator — Alphabolt</title>
+<style>
+  :root {
+    --bg: #0A0A0F;
+    --surface: #14141d;
+    --border: #26263a;
+    --text: #f2f0fa;
+    --muted: #a49fc0;
+    --accent: #7C3AED;
+    --accent2: #A855F7;
+    --gold: #c2a878;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 32px 16px 64px;
+  }
+  .wrap { width: 100%; max-width: 560px; }
+  .brand { text-align: center; margin-bottom: 8px; }
+  .brand .mark {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 56px; height: 56px; border-radius: 16px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    font-weight: 800; font-size: 28px; color: #fff;
+  }
+  h1 { text-align: center; font-size: 30px; font-weight: 800; letter-spacing: -0.5px; margin-top: 14px; }
+  .sub { text-align: center; color: var(--muted); margin: 8px 0 28px; font-size: 15px; line-height: 1.5; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 24px;
+  }
+  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 16px 0 6px; text-transform: uppercase; letter-spacing: 0.6px; }
+  label:first-child { margin-top: 0; }
+  input[type="text"], input[type="password"], input[type="url"], input[type="number"] {
+    width: 100%; padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--border); background: #0d0d16; color: var(--text);
+    font-size: 16px; outline: none;
+  }
+  input:focus { border-color: var(--accent2); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .filebox {
+    border: 1.5px dashed var(--border); border-radius: 12px; padding: 18px;
+    text-align: center; color: var(--muted); font-size: 14px; cursor: pointer;
+  }
+  .filebox:hover { border-color: var(--accent2); color: var(--text); }
+  .filebox input { display: none; }
+  .or { text-align: center; color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+  button {
+    width: 100%; margin-top: 24px; padding: 15px; border: none; border-radius: 14px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    color: #fff; font-size: 17px; font-weight: 700; cursor: pointer;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .status { margin-top: 18px; font-size: 15px; color: var(--muted); text-align: center; min-height: 22px; }
+  .status.err { color: #ff8a8a; }
+  .bar { height: 6px; background: #0d0d16; border-radius: 99px; margin-top: 10px; overflow: hidden; display: none; }
+  .bar > div { height: 100%; width: 40%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--gold)); animation: slide 1.4s infinite ease-in-out; }
+  @keyframes slide { 0% { transform: translateX(-110%);} 100% { transform: translateX(280%);} }
+  .result { display: none; margin-top: 22px; text-align: center; }
+  .result video { width: 100%; max-width: 320px; border-radius: 16px; border: 1px solid var(--border); }
+  .dl {
+    display: inline-block; margin-top: 14px; padding: 13px 26px; border-radius: 12px;
+    background: var(--gold); color: #1a1206; font-weight: 700; text-decoration: none; font-size: 16px;
+  }
+  footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 26px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><span class="mark">A</span></div>
+  <h1>Lyric Video Generator</h1>
+  <p class="sub">Upload a song or paste a link. Get a vertical lyric video with the words highlighted in time, watermarked and ready to post.</p>
+
+  <div class="card">
+    <label for="password">Password</label>
+    <input type="password" id="password" autocomplete="current-password">
+
+    <label for="title">Song title</label>
+    <input type="text" id="title" placeholder="e.g. Unethical">
+
+    <label for="artist">Artist</label>
+    <input type="text" id="artist" placeholder="e.g. Faouzia">
+
+    <label>Song file</label>
+    <label class="filebox" id="filebox">
+      <span id="filelabel">Tap to choose an audio or video file</span>
+      <input type="file" id="file" accept="audio/*,video/*">
+    </label>
+
+    <p class="or">or paste a TikTok / YouTube link</p>
+    <input type="url" id="url" placeholder="https://vt.tiktok.com/...">
+
+    <div class="row">
+      <div>
+        <label for="start">Start at (seconds)</label>
+        <input type="number" id="start" min="0" step="1" placeholder="0">
+      </div>
+      <div>
+        <label for="duration">Length (seconds)</label>
+        <input type="number" id="duration" min="5" max="90" step="1" placeholder="Full song">
+      </div>
+    </div>
+
+    <button id="go">Generate video</button>
+    <div class="bar" id="bar"><div></div></div>
+    <p class="status" id="status"></p>
+
+    <div class="result" id="result">
+      <video id="preview" controls playsinline></video>
+      <br>
+      <a class="dl" id="download" href="#" download="lyric-video-alphabolt.mp4">Download video</a>
+    </div>
+  </div>
+
+  <footer>Built by Alphabolt. Videos carry the @alphabolt_ watermark.</footer>
+</div>
+
+<script>
+  // Backend (Railway) address. Update after deploying the backend.
+  const BACKEND = "https://REPLACE-WITH-RAILWAY-URL";
+
+  const $ = (id) => document.getElementById(id);
+  const fileInput = $("file");
+  fileInput.addEventListener("change", () => {
+    if (fileInput.files.length) $("filelabel").textContent = fileInput.files[0].name;
+  });
+
+  function setStatus(msg, isErr) {
+    const s = $("status");
+    s.textContent = msg;
+    s.className = "status" + (isErr ? " err" : "");
+  }
+
+  $("go").addEventListener("click", async () => {
+    const title = $("title").value.trim();
+    const artist = $("artist").value.trim();
+    const password = $("password").value;
+    const url = $("url").value.trim();
+    if (!password || !title || !artist) return setStatus("Password, title and artist are required.", true);
+    if (!fileInput.files.length && !url) return setStatus("Choose a song file or paste a link.", true);
+
+    const form = new FormData();
+    form.append("password", password);
+    form.append("title", title);
+    form.append("artist", artist);
+    if (url) form.append("url", url);
+    if (fileInput.files.length) form.append("file", fileInput.files[0]);
+    if ($("start").value) form.append("start", $("start").value);
+    if ($("duration").value) form.append("duration", $("duration").value);
+
+    $("go").disabled = true;
+    $("result").style.display = "none";
+    $("bar").style.display = "block";
+    setStatus("Sending...");
+
+    try {
+      const res = await fetch(BACKEND + "/generate", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start");
+      poll(data.job_id);
+    } catch (e) {
+      $("bar").style.display = "none";
+      $("go").disabled = false;
+      setStatus(e.message, true);
+    }
+  });
+
+  async function poll(jobId) {
+    try {
+      const res = await fetch(BACKEND + "/status/" + jobId);
+      const data = await res.json();
+      if (data.state === "done") {
+        $("bar").style.display = "none";
+        $("go").disabled = false;
+        setStatus("Done. Your video is ready.");
+        const dl = BACKEND + "/download/" + jobId;
+        $("preview").src = dl;
+        $("download").href = dl;
+        $("result").style.display = "block";
+        return;
+      }
+      if (data.state === "error") {
+        $("bar").style.display = "none";
+        $("go").disabled = false;
+        setStatus("Failed: " + data.message, true);
+        return;
+      }
+      setStatus(data.message + "... this can take a few minutes.");
+      setTimeout(() => poll(jobId), 4000);
+    } catch (e) {
+      setTimeout(() => poll(jobId), 6000);
+    }
+  }
+</script>
+</body>
+</html>

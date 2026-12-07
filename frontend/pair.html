@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pair your WhatsApp — Alphabolt</title>
+<meta name="description" content="Link your WhatsApp number to your own Alphabolt WhatsApp bot. Get a pairing code and your session ID, on your own domain, with no third party in the middle.">
+<style>
+  :root {
+    --bg: #0A0A0F;
+    --surface: #14141d;
+    --surface-2: #0d0d16;
+    --border: #26263a;
+    --text: #f2f0fa;
+    --muted: #a49fc0;
+    --accent: #7C3AED;
+    --accent2: #A855F7;
+    --green: #25D366;
+    --red: #f87171;
+    --gold: #c2a878;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 32px 16px 64px;
+  }
+  .wrap { width: 100%; max-width: 560px; }
+  .brand { text-align: center; margin-bottom: 8px; }
+  .brand .mark {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 56px; height: 56px; border-radius: 16px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    font-weight: 800; font-size: 28px; color: #fff;
+  }
+  h1 { text-align: center; font-size: 30px; font-weight: 800; letter-spacing: -0.5px; margin-top: 14px; }
+  .sub { text-align: center; color: var(--muted); margin: 8px 0 28px; font-size: 15px; line-height: 1.5; }
+  .sub strong { color: var(--text); }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 24px;
+    margin-bottom: 16px;
+  }
+  .steps { display: grid; gap: 10px; margin-bottom: 24px; }
+  .step { display: flex; gap: 12px; align-items: flex-start; }
+  .step .n {
+    flex: none; width: 26px; height: 26px; border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 800; color: #fff; margin-top: 1px;
+  }
+  .step p { font-size: 14.5px; line-height: 1.55; color: var(--muted); }
+  .step p strong { color: var(--text); }
+  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 6px; text-transform: uppercase; letter-spacing: 0.6px; }
+  input[type="tel"] {
+    width: 100%; padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    font-size: 16px; outline: none; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  input:focus { border-color: var(--accent2); }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+  button {
+    width: 100%; margin-top: 16px; padding: 14px; border: none; border-radius: 12px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    color: #fff; font-size: 16px; font-weight: 700; cursor: pointer;
+  }
+  button:disabled { opacity: 0.55; cursor: wait; }
+  button.secondary {
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text); font-size: 14px; padding: 11px; margin-top: 10px;
+  }
+  .error {
+    display: none; margin-top: 14px; padding: 13px 15px; border-radius: 12px;
+    background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.4);
+    color: #fecaca; font-size: 14px; line-height: 1.55;
+  }
+  .error.show { display: block; }
+  .tabs { display: flex; gap: 8px; margin: 18px 0 0; }
+  .tab {
+    flex: 1; padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--muted); font-size: 14px; font-weight: 700;
+    cursor: pointer; text-align: center; margin-top: 0;
+  }
+  .tab.active { border-color: var(--accent2); color: #fff; background: rgba(124, 58, 237, 0.18); }
+  .codebox {
+    margin-top: 14px; background: var(--surface-2); border: 1px dashed rgba(168, 85, 247, 0.55);
+    border-radius: 14px; padding: 20px 14px; text-align: center;
+  }
+  .codebox .lbl { font-size: 11.5px; font-weight: 700; letter-spacing: 1px; color: var(--muted); }
+  .codebox .val {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 32px; font-weight: 700; letter-spacing: 0.14em; color: #E9D5FF; margin-top: 6px;
+    word-break: break-all;
+  }
+  .codebox .timer { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .codebox .timer b { color: var(--gold); }
+  .qrbox { margin-top: 14px; text-align: center; display: none; }
+  .qrbox img {
+    width: 220px; height: 220px; border-radius: 14px; background: #fff; padding: 10px;
+  }
+  .qrbox p { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .wa-steps { margin-top: 18px; padding-left: 18px; color: var(--muted); font-size: 14.5px; line-height: 1.8; }
+  .wa-steps strong { color: var(--text); }
+  .hidden { display: none !important; }
+  .success {
+    border: 1px solid rgba(37, 211, 102, 0.4); background: rgba(37, 211, 102, 0.08);
+    border-radius: 14px; padding: 16px; margin-top: 16px;
+  }
+  .success h3 { color: #4ade80; font-size: 16px; }
+  .success p { color: var(--muted); font-size: 14px; line-height: 1.6; margin-top: 6px; }
+  textarea {
+    width: 100%; margin-top: 12px; padding: 12px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.6;
+    min-height: 110px; resize: vertical; word-break: break-all;
+  }
+  .env {
+    margin-top: 12px; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 14px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px; color: #d8b4fe; overflow-x: auto; white-space: nowrap;
+  }
+  .warn {
+    margin-top: 16px; padding: 14px 16px; border-radius: 14px;
+    background: rgba(194, 168, 120, 0.08); border: 1px solid rgba(194, 168, 120, 0.4);
+    color: #e8dcc3; font-size: 14px; line-height: 1.6;
+  }
+  .warn strong { color: #fff; }
+  .secure { font-size: 13.5px; color: var(--muted); line-height: 1.65; }
+  .secure li { margin: 5px 0 5px 18px; }
+  .secure strong { color: var(--text); }
+  .foot { text-align: center; margin-top: 24px; font-size: 13.5px; color: var(--muted); line-height: 1.8; }
+  .foot a { color: #d8b4fe; text-decoration: none; font-weight: 600; }
+  .foot a:hover { text-decoration: underline; }
+  .status-line { text-align: center; font-size: 14px; color: var(--muted); margin-top: 14px; min-height: 20px; }
+  .status-line .dot {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--gold); margin-right: 6px; vertical-align: 1px;
+  }
+  @media (max-width: 480px) {
+    .codebox .val { font-size: 26px; }
+    .card { padding: 20px 18px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><div class="mark">A</div></div>
+  <h1>Pair your WhatsApp</h1>
+  <p class="sub">Link your number to <strong>your own Alphabolt bot</strong> deployment.<br>
+  Get a pairing code and your session ID, right here on alphalogs.site.</p>
+
+  <div class="card" id="step1">
+    <div class="steps">
+      <div class="step"><div class="n">1</div><p><strong>Enter your WhatsApp number</strong> below and get a pairing code.</p></div>
+      <div class="step"><div class="n">2</div><p><strong>Type the code into WhatsApp</strong> to link the device.</p></div>
+      <div class="step"><div class="n">3</div><p><strong>Copy your session ID</strong> and paste it into your bot deployment. Done, it stays connected.</p></div>
+    </div>
+
+    <label for="phone">WhatsApp number</label>
+    <input type="tel" id="phone" placeholder="e.g. 15559003377" autocomplete="tel" inputmode="tel">
+    <p class="hint">Include your country code. Digits only, no + or spaces needed.</p>
+    <button id="getCodeBtn" type="button">Get pairing code</button>
+    <div class="error" id="errorBox"></div>
+  </div>
+
+  <div class="card hidden" id="step2">
+    <div class="tabs">
+      <button type="button" class="tab active" id="tabCode">Pairing code</button>
+      <button type="button" class="tab" id="tabQr">QR code</button>
+    </div>
+
+    <div class="codebox" id="codePane">
+      <div class="lbl">YOUR PAIRING CODE</div>
+      <div class="val" id="pairCode">--------</div>
+      <div class="timer">Code expires in <b id="countdown">10:00</b></div>
+      <button type="button" class="secondary" id="copyCodeBtn">Copy code</button>
+    </div>
+
+    <div class="qrbox" id="qrPane">
+      <img id="qrImg" alt="WhatsApp QR code — scan with Linked Devices">
+      <p>Scan with WhatsApp: Settings, then Linked Devices, then Link a Device.</p>
+    </div>
+
+    <ol class="wa-steps">
+      <li>Open WhatsApp on your phone.</li>
+      <li>Go to <strong>Settings</strong>, then <strong>Linked Devices</strong>.</li>
+      <li>Tap <strong>Link a Device</strong>, then <strong>Link with phone number instead</strong>.</li>
+      <li>Type the code above. Keep this page open until it says connected.</li>
+    </ol>
+
+    <div class="status-line" id="statusLine"><span class="dot"></span>Waiting for you to enter the code in WhatsApp…</div>
+    <div class="error" id="errorBox2"></div>
+
+    <div class="success hidden" id="linkedBox">
+      <h3>Connected. Your number is linked.</h3>
+      <p>Below is your session ID. It is shown <strong>once only</strong> — copy it now or download it. After this, the server deletes it and cannot show it again.</p>
+      <textarea id="sessionId" readonly></textarea>
+      <button type="button" class="secondary" id="copySessionBtn">Copy session ID</button>
+      <button type="button" class="secondary" id="downloadSessionBtn">Download session.txt</button>
+      <p style="margin-top:14px">In your bot deployment, add this as an environment variable:</p>
+      <div class="env">SESSION_ID=ALPHABOLT~…</div>
+      <p style="margin-top:10px">Paste the full value from the box above. The bot picks it up on its first start, saves it to its own database, and you can then remove SESSION_ID from your settings. Full steps are in the bot README.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <ul class="secure">
+      <li><strong>Your session is yours.</strong> The pairing runs on Alphabolt's own server, not a third-party pairing site. Nothing is sold, shared or kept.</li>
+      <li><strong>One-time only.</strong> Your session ID is shown once, then deleted from the server. If you lose it, pair again for a fresh one.</li>
+      <li><strong>Never share your code or session ID</strong> with anyone. Anyone holding it can act as your WhatsApp number.</li>
+      <li><strong>Codes expire in 10 minutes.</strong> If it runs out, request a fresh one.</li>
+    </ul>
+  </div>
+
+  <div class="warn"><strong>Never share your pairing code or session ID.</strong> Treat them like a password. Alphabolt will never ask you for them.</div>
+
+  <div class="foot">
+    <a href="/">← Back to alphalogs.site</a> &nbsp;·&nbsp;
+    <a href="https://github.com/WealthFinanceT/alphabolt-whatsapp-bot" target="_blank" rel="noopener">Bot on GitHub</a> &nbsp;·&nbsp;
+    <a href="https://buymeamalt.com/@alphabolt" target="_blank" rel="noopener">Support Alphabolt</a>
+  </div>
+</div>
+
+<script>
+  // Set this to the Railway URL of the pair backend after deploy.
+  const PAIR_BACKEND = "https://REPLACE-WITH-PAIR-BACKEND-URL";
+
+  const $ = (id) => document.getElementById(id);
+  const phoneInput = $("phone");
+  const getCodeBtn = $("getCodeBtn");
+  const errorBox = $("errorBox");
+  const errorBox2 = $("errorBox2");
+  const step1 = $("step1");
+  const step2 = $("step2");
+  const pairCode = $("pairCode");
+  const countdownEl = $("countdown");
+  const statusLine = $("statusLine");
+  const linkedBox = $("linkedBox");
+  const sessionIdBox = $("sessionId");
+  const qrImg = $("qrImg");
+
+  let session = null; // { id, token }
+  let pollTimer = null;
+  let countdownTimer = null;
+  let deadline = 0;
+
+  function showError(box, msg) {
+    box.textContent = msg;
+    box.classList.add("show");
+  }
+  function hideError(box) {
+    box.textContent = "";
+    box.classList.remove("show");
+  }
+  function fmtTime(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+  }
+  function startCountdown(seconds) {
+    deadline = Date.now() + seconds * 1000;
+    clearInterval(countdownTimer);
+    countdownTimer = setInterval(() => {
+      const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+      countdownEl.textContent = fmtTime(left);
+      if (left <= 0) {
+        clearInterval(countdownTimer);
+        stopPolling();
+        showError(errorBox2, "Code expired. Go back and request a fresh one.");
+        statusLine.textContent = "Code expired.";
+      }
+    }, 1000);
+  }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  async function pollStatus() {
+    if (!session) return;
+    try {
+      const res = await fetch(PAIR_BACKEND + "/api/pair/status/" + session.id);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Pairing expired.");
+      if (data.qr) qrImg.src = data.qr;
+      if (data.status === "linked") {
+        stopPolling();
+        clearInterval(countdownTimer);
+        statusLine.innerHTML = "<span class='dot' style='background:#25D366'></span>Linked. Fetching your session ID…";
+        await fetchSession();
+      } else if (data.status === "error") {
+        stopPolling();
+        clearInterval(countdownTimer);
+        showError(errorBox2, data.error || "Pairing failed. Request a fresh code.");
+        statusLine.textContent = "Pairing failed.";
+      } else if (data.status === "waiting") {
+        if (data.code) pairCode.textContent = data.code;
+        if (data.expiresInSec != null) countdownEl.textContent = fmtTime(data.expiresInSec);
+      }
+    } catch (err) {
+      // One failed poll is not fatal; the next one retries. Only surface
+      // it if polling has clearly died (handled by countdown expiry).
+      console.warn("status poll failed:", err.message);
+    }
+  }
+
+  async function fetchSession() {
+    try {
+      const res = await fetch(
+        PAIR_BACKEND + "/api/pair/session/" + session.id + "?token=" + encodeURIComponent(session.token)
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not fetch session.");
+      sessionIdBox.value = data.sessionId;
+      linkedBox.classList.remove("hidden");
+      statusLine.innerHTML = "<span class='dot' style='background:#25D366'></span>Done. Save your session ID now — it will not be shown again.";
+      document.getElementById("step2").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      showError(errorBox2, err.message + " Your number is linked, but the session could not be shown. Pair again to get a fresh session ID.");
+    }
+  }
+
+  getCodeBtn.addEventListener("click", async () => {
+    const phone = phoneInput.value.replace(/\D/g, "");
+    hideError(errorBox);
+    if (phone.length < 7 || phone.length > 15) {
+      showError(errorBox, "Enter a valid WhatsApp number with country code, digits only.");
+      return;
+    }
+    if (PAIR_BACKEND.includes("REPLACE-WITH")) {
+      showError(errorBox, "Pairing backend is not set up yet. Check back soon.");
+      return;
+    }
+    getCodeBtn.disabled = true;
+    getCodeBtn.textContent = "Making your code…";
+    try {
+      const res = await fetch(PAIR_BACKEND + "/api/pair/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not make a code.");
+      session = { id: data.id, token: data.token };
+      pairCode.textContent = data.code;
+      step1.classList.add("hidden");
+      step2.classList.remove("hidden");
+      hideError(errorBox2);
+      linkedBox.classList.add("hidden");
+      startCountdown(data.expiresInSec || 600);
+      statusLine.innerHTML = "<span class='dot'></span>Waiting for you to enter the code in WhatsApp…";
+      pollTimer = setInterval(pollStatus, 3000);
+      pollStatus();
+    } catch (err) {
+      showError(errorBox, err.message || "Could not reach the pairing server. Try again in a moment.");
+    } finally {
+      getCodeBtn.disabled = false;
+      getCodeBtn.textContent = "Get pairing code";
+    }
+  });
+
+  // Tabs: pairing code / QR code
+  $("tabCode").addEventListener("click", () => {
+    $("tabCode").classList.add("active");
+    $("tabQr").classList.remove("active");
+    $("codePane").style.display = "";
+    $("qrPane").style.display = "none";
+  });
+  $("tabQr").addEventListener("click", () => {
+    $("tabQr").classList.add("active");
+    $("tabCode").classList.remove("active");
+    $("codePane").style.display = "none";
+    $("qrPane").style.display = "block";
+    if (!qrImg.src) {
+      $("qrPane").querySelector("p").textContent = "QR code is loading… if it does not appear in a few seconds, use the pairing code tab.";
+    }
+  });
+
+  function copyText(text, btn, doneLabel) {
+    const done = () => { btn.textContent = doneLabel; setTimeout(() => { btn.textContent = btn.dataset.label; }, 2000); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+  function fallbackCopy(text, done) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); done(); } catch { /* clipboard unavailable */ }
+    document.body.removeChild(ta);
+  }
+  document.querySelectorAll("#copyCodeBtn, #copySessionBtn").forEach((btn) => {
+    btn.dataset.label = btn.textContent;
+  });
+  $("copyCodeBtn").addEventListener("click", (e) => {
+    copyText(pairCode.textContent.trim(), e.currentTarget, "Copied");
+  });
+  $("copySessionBtn").addEventListener("click", (e) => {
+    copyText(sessionIdBox.value, e.currentTarget, "Copied");
+  });
+  $("downloadSessionBtn").addEventListener("click", () => {
+    const blob = new Blob([sessionIdBox.value], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "alphabolt-session.txt";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  // Enter key submits the phone number.
+  phoneInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") getCodeBtn.click();
+  });
+</script>
+</body>
+</html>
