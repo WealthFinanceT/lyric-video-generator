@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Alphabolt Pair — pairing backend for alphalogs.site/pair
+ * Alphabolt Pair - pairing backend for alphalogs.site/pair
  *
  * What this is, in plain words:
  *   A visitor enters their WhatsApp number on the page. This service starts
@@ -46,7 +46,12 @@ import makeWASocket, {
 import { HttpsProxyAgent } from "https-proxy-agent";
 import QRCode from "qrcode";
 import P from "pino";
-import { buildSessionId } from "./lib/sessionBundle.js";
+import {
+  buildSessionId,
+  decodeSessionId,
+  validateSessionBundle,
+  isValidSessionIdString,
+} from "./lib/sessionBundle.js";
 
 const logger = P({ level: process.env.LOG_LEVEL || "info" });
 const log = (msg, extra = {}) => logger.info({ ...extra }, msg);
@@ -56,13 +61,46 @@ const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 5);
 const SESSION_TTL_MS = Number(process.env.SESSION_TTL_MIN || 10) * 60 * 1000;
 const RATE_PER_HOUR = Number(process.env.RATE_PER_HOUR || 5);
 const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
-  "https://alphalogs.site,http://localhost:3000")
+  "https://lyric-video-generator-frontend.vercel.app,https://alphabolt-whatsapp-bot.vercel.app,https://alphalogs.site,http://localhost:3000")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
 
 // WhatsApp has rejected stale builds before (405). Never go below this.
 const FALLBACK_WA_VERSION = [2, 3000, 1056491763];
+
+// Plain-English messages for Baileys close codes. Every message says what
+// happened and what the deployer should do next. The page shows this text,
+// never a bare code. Unknown codes fall back to the generic drop message.
+const CLOSE_CODE_MESSAGES = {
+  401: "WhatsApp refused this pairing. Request a fresh code and try again.",
+  403: "WhatsApp blocked this pairing attempt. Wait a few minutes, then request a fresh code.",
+  405: "WhatsApp rejected this connection because the app version is out of date. Try again, the server fetches the current version each time.",
+  408: "WhatsApp took too long to respond. Check your connection, then request a fresh code.",
+  411: "WhatsApp closed the connection because the request was incomplete. Request a fresh code and try again.",
+  428: "The connection to WhatsApp dropped before linking. Try again, the server fetches the current version each time.",
+  440: "Your WhatsApp session expired before linking. Request a fresh code and try again.",
+  500: "WhatsApp had a server error. Wait a moment, then request a fresh code.",
+  503: "WhatsApp is temporarily unavailable. Wait a few minutes, then request a fresh code.",
+  515: "WhatsApp needs a moment to restart the connection. Wait a few seconds, then request a fresh code.",
+};
+
+function closeCodeMessage(statusCode) {
+  return (
+    CLOSE_CODE_MESSAGES[Number(statusCode)] ||
+    "Connection to WhatsApp dropped. Request a fresh code."
+  );
+}
+
+/** Pull a Baileys/Boom status code out of an error, if it carries one. */
+function errorStatusCode(err) {
+  return (
+    err?.output?.statusCode ??
+    err?.statusCode ??
+    err?.data?.statusCode ??
+    null
+  );
+}
 
 // WhatsApp drops the socket with status 428 about a second after connect
 // when the web client version is stale (seen 2026-12-07: code issued, then
@@ -101,6 +139,9 @@ const sessions = new Map(); // id -> session record
 const rateLimits = new Map(); // ip -> [timestamps]
 
 const app = express();
+// Render terminates TLS at its own proxy, so without this req.ip is the
+// proxy address and the per-IP rate limit below is shared by all visitors.
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "10kb" }));
 
 // CORS: only the pair page (and localhost for testing) may call this API.
@@ -202,10 +243,34 @@ async function startPairingSocket(s) {
         s._resolveFirstQr?.();
       }
       if (update.connection === "open") {
-        // Linked. Pack the session, then close the socket — the visitor's
-        // own bot will use this session from now on.
-        s.sessionId = await buildSessionId(s.authDir);
+        // Linked. Pack the session, then close the socket - the visitor's
+        // own bot will use this session from now on. Validate the built
+        // bundle before it is ever handed out: a bad bundle is reported
+        // as a plain error, never handed out and never logged.
+        const built = await buildSessionId(s.authDir);
+        let bundleOk = false;
+        try {
+          bundleOk = validateSessionBundle(decodeSessionId(built)).ok;
+        } catch {
+          bundleOk = false;
+        }
+        if (!bundleOk) {
+          s.status = "error";
+          s.error =
+            "Linking worked, but the session could not be saved. Request a fresh code and pair again.";
+          log(`session ${s.id} linked but session bundle failed validation`);
+          setTimeout(() => destroySession(s, "invalid session bundle"), 60 * 1000);
+          try {
+            if (sock.end) await sock.end();
+            else sock.ws?.close();
+          } catch {}
+          return;
+        }
+        s.sessionId = built;
         s.status = "linked";
+        // Fresh 10 minutes from the link, not from the request: linking
+        // at minute 9 used to leave about 1 minute to copy the session.
+        s.expiresAt = Date.now() + SESSION_TTL_MS;
         s.code = null;
         s.qrDataUrl = null;
         log(`session ${s.id} linked`);
@@ -218,14 +283,10 @@ async function startPairingSocket(s) {
         s._resolveFirstQr?.();
         const statusCode = update.lastDisconnect?.error?.output?.statusCode;
         if (s.status === "waiting") {
-          // 401 = logged out / code expired. Anything else here is a drop.
           // Keep the record for a minute so the page can show the reason,
           // then wipe it.
           s.status = "error";
-          s.error =
-            statusCode === 401
-              ? "WhatsApp refused this pairing. Request a fresh code."
-              : "Connection to WhatsApp dropped. Request a fresh code.";
+          s.error = closeCodeMessage(statusCode);
           log(`session ${s.id} closed before linking (status ${statusCode})`);
           setTimeout(() => destroySession(s, "closed before linking"), 60 * 1000);
         }
@@ -311,8 +372,12 @@ app.post("/api/pair/request", async (req, res) => {
   } catch (err) {
     await destroySession(s, "request failed");
     log(`pair request failed: ${err?.message || err}`);
+    const code = errorStatusCode(err);
     return res.status(500).json({
-      error: "Could not reach WhatsApp to make a code. Try again in a moment.",
+      error:
+        code && CLOSE_CODE_MESSAGES[Number(code)]
+          ? closeCodeMessage(code)
+          : "Could not reach WhatsApp to make a code. Try again in a moment.",
     });
   }
 });
@@ -340,6 +405,15 @@ app.get("/api/pair/session/:id", async (req, res) => {
   }
   if (s.status !== "linked" || !s.sessionId) {
     return res.status(409).json({ error: "Not linked yet." });
+  }
+  if (!isValidSessionIdString(s.sessionId)) {
+    // Validate again right before handing it out. Never return or log
+    // the session value itself; just report a plain error and wipe it.
+    log(`session ${s.id} failed validation before download`);
+    await destroySession(s, "invalid session bundle");
+    return res.status(500).json({
+      error: "Session could not be verified. Pair again for a fresh session ID.",
+    });
   }
   if (s.downloaded) {
     return res.status(410).json({ error: "Session already downloaded once." });

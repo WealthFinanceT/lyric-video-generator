@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Pair your WhatsApp — Alphabolt</title>
+<title>Pair your WhatsApp | Alphabolt</title>
 <meta name="description" content="Link your WhatsApp number to your own Alphabolt WhatsApp bot. Get a pairing code and your session ID, on your own domain, with no third party in the middle.">
 <style>
   :root {
@@ -143,6 +143,8 @@
     display: inline-block; width: 8px; height: 8px; border-radius: 50%;
     background: var(--gold); margin-right: 6px; vertical-align: 1px;
   }
+  .step-label { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
+  .once-warn { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: rgba(194, 168, 120, 0.08); border: 1px solid rgba(194, 168, 120, 0.4); color: #e8dcc3; font-size: 14px; line-height: 1.6; }
   @media (max-width: 480px) {
     .codebox .val { font-size: 26px; }
     .card { padding: 20px 18px; }
@@ -154,9 +156,10 @@
   <div class="brand"><div class="mark">A</div></div>
   <h1>Pair your WhatsApp</h1>
   <p class="sub">Link your number to <strong>your own Alphabolt bot</strong> deployment.<br>
-  Get a pairing code and your session ID, right here on alphalogs.site.</p>
+  Get a pairing code and your session ID, right here on this site.</p>
 
   <div class="card" id="step1">
+    <p class="step-label">Step 1 of 3</p>
     <div class="steps">
       <div class="step"><div class="n">1</div><p><strong>Enter your WhatsApp number</strong> below and get a pairing code.</p></div>
       <div class="step"><div class="n">2</div><p><strong>Type the code into WhatsApp</strong> to link the device.</p></div>
@@ -171,6 +174,7 @@
   </div>
 
   <div class="card hidden" id="step2">
+    <p class="step-label">Step 2 of 3</p>
     <div class="tabs">
       <button type="button" class="tab active" id="tabCode">Pairing code</button>
       <button type="button" class="tab" id="tabQr">QR code</button>
@@ -184,8 +188,8 @@
     </div>
 
     <div class="qrbox" id="qrPane">
-      <img id="qrImg" alt="WhatsApp QR code — scan with Linked Devices">
-      <p>Scan with WhatsApp: Settings, then Linked Devices, then Link a Device.</p>
+      <img id="qrImg" class="hidden" alt="WhatsApp QR code. Scan it with Linked Devices">
+      <p id="qrNote">QR code is loading. If it does not appear in a few seconds, use the pairing code tab.</p>
     </div>
 
     <ol class="wa-steps">
@@ -195,15 +199,17 @@
       <li>Type the code above. Keep this page open until it says connected.</li>
     </ol>
 
-    <div class="status-line" id="statusLine"><span class="dot"></span>Waiting for you to enter the code in WhatsApp…</div>
+    <div class="status-line" id="statusLine" role="status" aria-live="polite"><span class="dot"></span>Waiting for you to enter the code in WhatsApp…</div>
     <div class="error" id="errorBox2"></div>
+    <button type="button" class="secondary hidden" id="freshCodeBtn">Request a fresh code</button>
 
     <div class="success hidden" id="linkedBox">
       <h3>Connected. Your number is linked.</h3>
-      <p>Below is your session ID. It is shown <strong>once only</strong> — copy it now or download it. After this, the server deletes it and cannot show it again.</p>
+      <p>Below is your session ID. It is shown <strong>once only</strong>. Copy it now or download it. After this, the server deletes it and cannot show it again.</p>
       <textarea id="sessionId" readonly></textarea>
       <button type="button" class="secondary" id="copySessionBtn">Copy session ID</button>
       <button type="button" class="secondary" id="downloadSessionBtn">Download session.txt</button>
+      <p class="once-warn"><strong>Save it now.</strong> This is the only time it will be shown. If you close this page without saving it, pair again for a fresh one.</p>
       <p style="margin-top:14px">In your bot deployment, add this as an environment variable:</p>
       <div class="env">SESSION_ID=ALPHABOLT~…</div>
       <p style="margin-top:10px">Paste the full value from the box above. The bot picks it up on its first start, saves it to its own database, and you can then remove SESSION_ID from your settings. Full steps are in the bot README.</p>
@@ -229,7 +235,9 @@
 </div>
 
 <script>
-  // Set this to the Railway URL of the pair backend after deploy.
+  // Pair backend URL. The session id and token live only in memory on
+  // this page. Nothing is saved in browser storage, and no session
+  // material is ever put in the page URL.
   const PAIR_BACKEND = "https://pair-backend-uozn.onrender.com";
 
   const $ = (id) => document.getElementById(id);
@@ -250,6 +258,43 @@
   let pollTimer = null;
   let countdownTimer = null;
   let deadline = 0;
+  let qrLoaded = false;
+  let lastQr = "";
+
+  // Plain-English messages for WhatsApp close codes. The server sends
+  // these already; this copy is the fallback if a raw or old message
+  // arrives, so the page never shows a bare code to the user.
+  const CLOSE_CODE_MESSAGES = {
+    401: "WhatsApp refused this pairing. Request a fresh code and try again.",
+    403: "WhatsApp blocked this pairing attempt. Wait a few minutes, then request a fresh code.",
+    405: "WhatsApp rejected this connection because the app version is out of date. Try again, the server fetches the current version each time.",
+    408: "WhatsApp took too long to respond. Check your connection, then request a fresh code.",
+    411: "WhatsApp closed the connection because the request was incomplete. Request a fresh code and try again.",
+    428: "The connection to WhatsApp dropped before linking. Try again, the server fetches the current version each time.",
+    440: "Your WhatsApp session expired before linking. Request a fresh code and try again.",
+    500: "WhatsApp had a server error. Wait a moment, then request a fresh code.",
+    503: "WhatsApp is temporarily unavailable. Wait a few minutes, then request a fresh code.",
+    515: "WhatsApp needs a moment to restart the connection. Wait a few seconds, then request a fresh code."
+  };
+  function friendlyError(msg) {
+    const text = String(msg || "Pairing failed. Request a fresh code.");
+    if (Object.values(CLOSE_CODE_MESSAGES).includes(text)) return text;
+    const m = text.match(/\b(401|403|405|408|411|428|440|500|503|515)\b/);
+    if (m) return CLOSE_CODE_MESSAGES[m[1]];
+    return text;
+  }
+
+  // QR image: only show it once it has actually loaded from the poll.
+  qrImg.addEventListener("load", () => {
+    qrLoaded = true;
+    qrImg.classList.remove("hidden");
+    $("qrNote").textContent = "Scan with WhatsApp: Settings, then Linked Devices, then Link a Device.";
+  });
+  qrImg.addEventListener("error", () => {
+    qrLoaded = false;
+    qrImg.classList.add("hidden");
+    $("qrNote").textContent = "QR code did not load. Use the pairing code tab instead.";
+  });
 
   function showError(box, msg) {
     box.textContent = msg;
@@ -273,8 +318,9 @@
       if (left <= 0) {
         clearInterval(countdownTimer);
         stopPolling();
-        showError(errorBox2, "Code expired. Go back and request a fresh one.");
+        showError(errorBox2, "Code expired. Request a fresh one below.");
         statusLine.textContent = "Code expired.";
+        $("freshCodeBtn").classList.remove("hidden");
       }
     }, 1000);
   }
@@ -288,7 +334,7 @@
       const res = await fetch(PAIR_BACKEND + "/api/pair/status/" + session.id);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Pairing expired.");
-      if (data.qr) qrImg.src = data.qr;
+      if (data.qr && data.qr !== lastQr) { lastQr = data.qr; qrImg.src = data.qr; }
       if (data.status === "linked") {
         stopPolling();
         clearInterval(countdownTimer);
@@ -297,8 +343,9 @@
       } else if (data.status === "error") {
         stopPolling();
         clearInterval(countdownTimer);
-        showError(errorBox2, data.error || "Pairing failed. Request a fresh code.");
+        showError(errorBox2, friendlyError(data.error));
         statusLine.textContent = "Pairing failed.";
+        $("freshCodeBtn").classList.remove("hidden");
       } else if (data.status === "waiting") {
         if (data.code) pairCode.textContent = data.code;
         if (data.expiresInSec != null) countdownEl.textContent = fmtTime(data.expiresInSec);
@@ -319,10 +366,11 @@
       if (!res.ok) throw new Error(data.error || "Could not fetch session.");
       sessionIdBox.value = data.sessionId;
       linkedBox.classList.remove("hidden");
-      statusLine.innerHTML = "<span class='dot' style='background:#25D366'></span>Done. Save your session ID now — it will not be shown again.";
+      statusLine.innerHTML = "<span class='dot' style='background:#25D366'></span>Done. Save your session ID now. It will not be shown again.";
       document.getElementById("step2").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
-      showError(errorBox2, err.message + " Your number is linked, but the session could not be shown. Pair again to get a fresh session ID.");
+      showError(errorBox2, friendlyError(err.message) + " Your number is linked, but the session could not be shown. Pair again to get a fresh session ID.");
+      $("freshCodeBtn").classList.remove("hidden");
     }
   }
 
@@ -358,7 +406,7 @@
       pollTimer = setInterval(pollStatus, 3000);
       pollStatus();
     } catch (err) {
-      showError(errorBox, err.message || "Could not reach the pairing server. Try again in a moment.");
+      showError(errorBox, friendlyError(err.message) || "Could not reach the pairing server. Try again in a moment.");
     } finally {
       getCodeBtn.disabled = false;
       getCodeBtn.textContent = "Get pairing code";
@@ -377,8 +425,8 @@
     $("tabCode").classList.remove("active");
     $("codePane").style.display = "none";
     $("qrPane").style.display = "block";
-    if (!qrImg.src) {
-      $("qrPane").querySelector("p").textContent = "QR code is loading… if it does not appear in a few seconds, use the pairing code tab.";
+    if (!qrLoaded) {
+      $("qrNote").textContent = "QR code is loading. If it does not appear in a few seconds, use the pairing code tab.";
     }
   });
 
@@ -406,9 +454,11 @@
     copyText(pairCode.textContent.trim(), e.currentTarget, "Copied");
   });
   $("copySessionBtn").addEventListener("click", (e) => {
+    if (!sessionIdBox.value) return;
     copyText(sessionIdBox.value, e.currentTarget, "Copied");
   });
   $("downloadSessionBtn").addEventListener("click", () => {
+    if (!sessionIdBox.value) return;
     const blob = new Blob([sessionIdBox.value], { type: "text/plain" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -416,6 +466,28 @@
     a.click();
     URL.revokeObjectURL(a.href);
   });
+
+  function resetToStep1() {
+    stopPolling();
+    clearInterval(countdownTimer);
+    session = null;
+    qrLoaded = false;
+    lastQr = "";
+    qrImg.removeAttribute("src");
+    qrImg.classList.add("hidden");
+    $("qrNote").textContent = "QR code is loading. If it does not appear in a few seconds, use the pairing code tab.";
+    pairCode.textContent = "--------";
+    sessionIdBox.value = "";
+    linkedBox.classList.add("hidden");
+    $("freshCodeBtn").classList.add("hidden");
+    hideError(errorBox2);
+    hideError(errorBox);
+    step2.classList.add("hidden");
+    step1.classList.remove("hidden");
+    statusLine.textContent = "";
+    phoneInput.focus();
+  }
+  $("freshCodeBtn").addEventListener("click", resetToStep1);
 
   // Enter key submits the phone number.
   phoneInput.addEventListener("keydown", (e) => {
