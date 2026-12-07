@@ -41,6 +41,7 @@ import path from "node:path";
 import makeWASocket, {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
 } from "baileys";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import QRCode from "qrcode";
@@ -62,6 +63,37 @@ const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
 
 // WhatsApp has rejected stale builds before (405). Never go below this.
 const FALLBACK_WA_VERSION = [2, 3000, 1056491763];
+
+// WhatsApp drops the socket with status 428 about a second after connect
+// when the web client version is stale (seen 2026-12-07: code issued, then
+// "closed before linking (status 428)" one second later). The version the
+// Baileys release bundles trails the live one, and the fetch helpers never
+// throw on failure, they quietly return the stale bundled number. So fetch
+// the live version WhatsApp Web itself serves on every connect, take the
+// newest of every candidate, and log which one was chosen so a future
+// drop is diagnosable instead of silent.
+async function resolveWaVersion() {
+  const withTimeout = (p, ms) =>
+    Promise.race([
+      p.catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]);
+  const candidates = [
+    { version: FALLBACK_WA_VERSION, source: "hardcoded fallback" },
+  ];
+  const live = await withTimeout(fetchLatestWaWebVersion(), 20000);
+  if (live?.version) {
+    candidates.push({ version: live.version, source: "web.whatsapp.com live" });
+  }
+  const repo = await withTimeout(fetchLatestBaileysVersion(), 10000);
+  if (repo?.version) {
+    candidates.push({ version: repo.version, source: "baileys repo" });
+  }
+  candidates.sort((a, b) => b.version[2] - a.version[2]);
+  const best = candidates[0];
+  log(`using WhatsApp Web version ${best.version.join(".")} (${best.source})`);
+  return best.version;
+}
 
 // ── In-memory state. Nothing here is persisted to disk except the temp
 //    auth folder for a live pairing attempt, which is deleted on finish. ──
@@ -125,14 +157,7 @@ async function destroySession(s, reason) {
 async function startPairingSocket(s) {
   const { state, saveCreds } = await useMultiFileAuthState(s.authDir);
 
-  const fetched = await Promise.race([
-    fetchLatestBaileysVersion().catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
-  ]);
-  const version =
-    !fetched?.version || fetched.version[2] < FALLBACK_WA_VERSION[2]
-      ? FALLBACK_WA_VERSION
-      : fetched.version;
+  const version = await resolveWaVersion();
 
   // Route through the egress proxy when one is configured (VM / sandbox).
   // On Railway there is no proxy env, so this is skipped and it connects direct.
